@@ -1,343 +1,309 @@
 # OpenDoge
 
-[中文版本](README_cn.md)
+[中文](README_cn.md) · [Live simulator](https://opendogerobotics.github.io/) · [Roadmap (中文)](开发计划.md)
 
-OpenDoge is an open-source small quadruped robot project, covering full-stack development from mechanical structure design, URDF simulation description, embedded firmware control, to reinforcement learning (RL) training and real-world deployment. The goal is to create a low-cost, reproducible, end-to-end quadruped robot development solution.
+**OpenDoge (OpenDog V1.1) is a fully open-source 12-DoF quadruped robot.** SolidWorks structure, URDF/MJCF description, mjlab reinforcement learning, ONNX policy export, a ROS-free C++ deployment runtime, and a browser simulator — the whole chain lives in this project.
 
-![OpenDoge](assets/mmexport1765721320399.jpg)
+The goal is not a one-off demo, but a reproducible, replaceable, and continuously improvable path from "build one" to "train one" to "make it walk".
 
-## Repository Structure
+![OpenDoge V1.1](assets/mmexport1765721320399.jpg)
 
-```
-OpenDoge/
-├── OpenDoge_hardware/       # Mechanical structure design & component datasheets
-├── OpenDoge_description/    # URDF/Xacro robot description files (ROS/ROS2)
-├── OpenDoge_firmware/       # Standalone C++ real-machine deployment & Python tooling
-├── OpenDoge_train/          # Isaac Gym RL training, MuJoCo Sim2Sim, ONNX export & deployment
-└── OpenDoge_origin/         # Main repository (this repo) — documentation & project overview
-```
+## Highlights
 
-## Module Overview
+- **12 DoF, ~4.6 kg**: 4 legs × 3 joints, 409 SolidWorks part files; suitable for both 3D printing and CNC.
+- **Training mainline on mjlab**: MuJoCo-Warp + RSL-RL PPO with no Isaac Gym dependency; flat, rough, get-up, handstand, jump, and multi-skill tasks ship with playable baselines.
+- **One shared contract**: a 48-D proprioceptive core, 12-D action, `Kp=12`, and `action_scale=0.25`; policies do not need an interface swap between simulation and hardware.
+- **ROS-free deployment**: a single C++ process owns ONNX inference, four SocketCAN buses, EL05 control frames, and safety damping; CAN/IMU/gamepad are managed by systemd.
+- **Runs in a browser**: MuJoCo WASM + ONNX Runtime Web, zero install.
 
-### [OpenDoge_hardware](https://github.com/OpenDogeRobotics/OpenDoge_hardware)
-
-Mechanical structure design and component documentation.
-
-```
-OpenDoge_hardware/
-├── mechanical/
-│   ├── V1.0/                           # Current release
-│   │   ├── OpenDog/                    # 405 SolidWorks part files (.SLDPRT)
-│   │   ├── 全零件.STEP                  # Full part-level assembly (~80 MB)
-│   │   └── 全子装配.STEP                # Sub-assembly STEP (~82 MB)
-│   └── V2.0/                           # Next iteration (in development)
-└── datasheets/                         # Component specifications & reference materials
-    ├── dm-imu/                         # DM-IMU-L1 6-axis IMU datasheet, firmware, examples
-    ├── chiwu/                          # Motor driver board schematic & demo code
-    └── EL05使用说明书2600428.pdf         # EL05 motor manual
-```
-
-**Design highlights:**
-- 12-DOF quadruped configuration: 4 legs × 3 actuated joints (hip / thigh / calf)
-- All mechanical parts designed in SolidWorks, STEP files compatible with Fusion 360 / FreeCAD
-- Structural components suitable for 3D printing (PLA/PETG/Nylon) and CNC aluminum machining
-- Foot tips recommended in rubber or TPU for improved traction
-
-### [OpenDoge_description](https://github.com/OpenDogeRobotics/OpenDoge_description)
-
-ROS/ROS2 robot description package providing kinematic & dynamic models and visualization meshes.
-
-```
-OpenDoge_description/
-└── URDF/
-    ├── urdf/
-    │   ├── Opendoge.urdf              # Full URDF kinematic & dynamic model
-    │   └── Opendoge.csv               # Joint/link mapping table
-    ├── meshes/                        # STL mesh per link (base_link + 4 legs × 4 segments)
-    │   ├── base_link.STL
-    │   ├── FL_{hip,thigh,calf,foot}.STL   # Front-left leg
-    │   ├── FR_{hip,thigh,calf,foot}.STL   # Front-right leg
-    │   ├── RL_{hip,thigh,calf,foot}.STL   # Rear-left leg
-    │   └── RR_{hip,thigh,calf,foot}.STL   # Rear-right leg
-    ├── config/joint_names_Opendoge.yaml
-    ├── launch/
-    │   ├── display.launch             # RViz visualization
-    │   └── gazebo.launch              # Gazebo simulation
-    ├── xml/
-    │   ├── Opendoge.xml               # MJCF model for MuJoCo
-    │   └── scene.xml
-    ├── CMakeLists.txt
-    └── package.xml
-```
-
-**Joint mapping (12 actuated joints):**
-
-| Leg | Hip | Thigh | Calf | Foot (fixed) |
-|-----|-----|-------|------|--------------|
-| FL (Front-Left) | FL_hip_joint | FL_thigh_joint | FL_calf_joint | FL_foot |
-| FR (Front-Right) | FR_hip_joint | FR_thigh_joint | FR_calf_joint | FR_foot |
-| RL (Rear-Left) | RL_hip_joint | RL_thigh_joint | RL_calf_joint | RL_foot |
-| RR (Rear-Right) | RR_hip_joint | RR_thigh_joint | RR_calf_joint | RR_foot |
-
-**Dependencies:** ROS/ROS2, `robot_state_publisher`, `joint_state_publisher`, `rviz`, `gazebo`.  
-**License:** BSD.
-
-### [OpenDoge_firmware](https://github.com/OpenDogeRobotics/OpenDoge_firmware)
-
-Standalone C++ real-machine deployment with Python tooling. **No ROS dependency at runtime** — the main deployment binary `opendoge_deploy` directly manages CPU ONNX inference, 4-channel SocketCAN, EL05 motor control frames, and safety damping.
-
-```
-OpenDoge_firmware/
-├── src/
-│   └── opendoge_deploy/               # Non-ROS real-machine deployment (C++)
-│       ├── src/
-│       │   ├── main.cpp               # Entry point: state machine, control loop
-│       │   ├── el05_socketcan.cpp      # EL05/RobStride CAN protocol driver
-│       │   ├── onnx_policy.cpp         # ONNX Runtime policy inference backend
-│       │   ├── policy.cpp              # Policy backend abstraction (ONNX / linear_csv / none)
-│       │   └── runtime_io.cpp         # Command file & IMU file I/O
-│       └── include/opendoge_deploy/    # Headers (types, policy, CAN, I/O)
-├── scripts/
-│   ├── setup_can.sh                   # Initialize 4× SocketCAN interfaces
-│   ├── setup_vcan.sh                  # Virtual CAN for hardware-less testing
-│   ├── setup_onnx.sh                  # Download & install ONNX Runtime locally
-│   └── start_robot.sh                 # One-shot launch: CAN + IMU + joystick + deploy
-├── tools/
-│   ├── el05/                          # Interactive EL05 motor test menu & protocol self-test
-│   ├── imu/dm_imu_bridge.py           # DM-IMU-L1 serial → state file bridge
-│   ├── joystick/                      # Xbox gamepad → command file bridge
-│   └── usb2can/                       # USB2CAN example & motor demo scripts
-├── policy/                            # ONNX policy models for deployment
-├── Changelog/Codex.md                 # Development changelog
-├── docs/                              # Reference manuals
-└── requirements.txt
-```
-
-**Deployment pipeline:**
+## Architecture
 
 ```text
-opendoge_deploy (single process)
-  → CPU ONNX policy inference @ 100 Hz
-  → Position target hold @ 200 Hz
-  → EL05 q/dq/tau/kp/kd control @ 1000 Hz
-  → SocketCAN can0/can1/can2/can3
-  → USB-to-4×CAN adapter
-  → 12× EL05/RobStride motors
+OpenDoge_hardware             OpenDoge_description
+  CAD · STEP · 3MF     ───►   URDF · MJCF · STL
+                                     │
+                                     ▼
+                           OpenDoge_train (mjlab)
+                 PPO · curriculum · domain randomization · baselines
+                                     │
+                           opendoge-export → ONNX
+                                     │
+                    ┌────────────────┴────────────────┐
+                    ▼                                 ▼
+          OpenDoge_deploy (C++)          OpenDogeRobotics.github.io
+          ONNX CPU · 4×CAN · damping      MuJoCo WASM · ORT Web
+                    │
+                    ▼
+             OpenDoge V1.1 hardware
 ```
 
-**Motor-to-CAN mapping:** each CAN bus drives one leg (3 motors):
+`OpenDoge_origin` is the project entry point: it owns the overview, module navigation, and cross-repository contract. Implementations evolve in their own repositories.
 
-```text
-can0: FL  (motors 1/2/3  = hip/thigh/calf)
-can1: FR  (motors 4/5/6  = hip/thigh/calf)
-can2: RL  (motors 7/8/9  = hip/thigh/calf)
-can3: RR  (motors 10/11/12 = hip/thigh/calf)
-```
+## Repository map
 
-**Key features:**
-- **Multiple policy backends:** ONNX Runtime (CPU), linear CSV, or none (damping-only)
-- **Safety-first design:** automatic damping mode on motor fault, over-temperature, feedback timeout, CAN error, or E-Stop trigger
-- **Realtime support:** optional `SCHED_FIFO` + `mlockall` for low-latency control
-- **Flexible I/O:** command input via file (compatible with joystick bridge), IMU input via serial bridge — no ROS topics required
-- **Dry-run mode:** full control loop validation without hardware (vCAN or no-CAN modes)
+| Repository | Role | Key contents |
+|------------|------|--------------|
+| **OpenDoge_origin** (this repo) | Project overview and docs | README, roadmap, cross-repo contract |
+| [OpenDoge_hardware](https://github.com/OpenDogeRobotics/OpenDoge_hardware) | Mechanical and component data | V1.1 CAD/STEP/3MF, EL05 / DM-IMU / CHIWU / Orange Pi 5 material |
+| [OpenDoge_description](https://github.com/OpenDogeRobotics/OpenDoge_description) | Robot description package | URDF, STL, RViz/Gazebo launch files, MuJoCo MJCF |
+| [OpenDoge_train](https://github.com/OpenDogeRobotics/OpenDoge_train) | Training, validation, export | mjlab 1.6, six OpenDoge tasks, baselines, Viser, ONNX export |
+| [OpenDoge_deploy](https://github.com/OpenDogeRobotics/OpenDoge_deploy) | Real-robot runtime | C++17, ONNX Runtime, 4×CAN, systemd, sim2sim, web console |
+| [OpenDogeRobotics.github.io](https://github.com/OpenDogeRobotics/OpenDogeRobotics.github.io) | Browser simulator | MuJoCo WASM, ONNX Runtime Web, terrain editor |
 
-### [OpenDoge_train](https://github.com/OpenDogeRobotics/OpenDoge_train)
+## Robot specification
 
-Isaac Gym-based RL training framework derived from [HIMLoco](https://github.com/InternRobotics/HIMLoco), plus MuJoCo Sim2Sim verification, ONNX policy export, and real-robot deployment tooling.
+| Item | Value |
+|------|-------|
+| Model | OpenDoge / OpenDog V1.1 |
+| Configuration | 12 DoF: 4 legs × (hip / thigh / calf), fixed feet |
+| Mass | ≈4.6 kg (V1.1 MJCF model) |
+| Standing height | ≈0.16 m |
+| Actuation | 12× EL05 (RobStride) 6 N·m; 1.5:1 calf reduction, 9 N·m at the joint |
+| Onboard compute | Orange Pi 5 (RK3588S) |
+| Attitude sensing | DM-IMU-L1 over a USB virtual serial port |
+| CAN | CHIWU 4×CAN, native SocketCAN, classic CAN at 1 Mbps |
+| Remote control | Xbox-compatible 2.4G gamepad |
+| Structure | 3D printed (PLA/PETG/nylon) or CNC aluminum; TPU/rubber feet |
 
-```
-OpenDoge_train/
-├── legged_gym/                        # Core training framework
-│   ├── envs/
-│   │   ├── base/                      # Base classes (LeggedRobot, LeggedRobotCfg)
-│   │   ├── opendoge/                  # OpenDoge training config & task registration
-│   │   ├── a1/ go1/                   # Unitree A1 / Go1 configs
-│   │   └── go2/ g1/ h1/ h1_2/ zsl1/   # Additional robot configs
-│   ├── scripts/
-│   │   ├── train.py                   # Training entry point
-│   │   └── play.py                    # Playback & ONNX export
-│   ├── utils/                         # Task registry, logger, terrain, math helpers
-│   └── sim2sim.py                     # MuJoCo Sim2Sim validation entry
-├── rsl_rl/                            # HIMLoco PPO implementation (forked from RSL-RL)
-│   └── rsl_rl/
-│       ├── algorithms/                # HIMPPO, PPO
-│       ├── modules/                   # HIMActorCritic (LSTM), HIMEstimator
-│       ├── runners/                   # HIMOnPolicyRunner
-│       └── storage/                   # HIMRolloutStorage
-├── deploy/
-│   ├── deploy_mujoco/                 # MuJoCo Sim2Sim verification
-│   │   ├── deploy_opendoge.py         # Keyboard-controlled Sim2Sim
-│   │   ├── deploy_opendoge_xbox.py    # Xbox gamepad-controlled Sim2Sim
-│   │   ├── onnx_path_utils.py         # ONNX model path resolution
-│   │   └── configs/opendoge.yaml      # Deployment config (PD gains, observation scaling)
-│   ├── deploy_real/                   # Real-robot deployment (Unitree Go2/G1/H1)
-│   └── pre_train/                     # Pre-trained model weights
-├── resources/robots/Opendoge/         # OpenDoge URDF + MuJoCo XML + STL meshes
-├── tools/
-│   └── mujoco_ik/                     # IK gait controller & reference motion recorder
-│       ├── opendoge_mujoco/            # IK solver, IMU feedback, gait planner
-│       ├── scripts/                    # PD control & keyboard IK demos
-│       └── configs/
-├── Tool/
-│   ├── check_urdf.py                  # URDF validation utility
-│   └── simplify_mesh.py               # Mesh decimation utility
-├── scripts/export_onnx.py             # Standalone ONNX export
-├── onnx/                              # Exported ONNX policy models
-│   ├── flat_opendoge_9000_omni.onnx    # Omnidirectional policy, 9000 iterations (recommended)
-│   ├── flat_opendoge_fresh_6000.onnx   # Fresh policy, 6000 iterations
-│   ├── flat_opendoge_5700.onnx         # Gen4-style policy, 5700 iterations
-│   └── flat_opendoge_gen52_4800.onnx   # Gen52 policy, 4800 iterations
-├── docs/                              # Training tuning records
-├── setup.py
-├── himloco.yml                        # Conda environment specification
-└── setup_env.sh                       # Environment setup helper
-```
+## Tech stack
 
-**Quick start (training):**
-```bash
-# Environment setup
-conda create -n himloco python=3.8
-conda activate himloco
-pip install torch==2.3.1 torchvision==0.18.1 --index-url https://download.pytorch.org/whl/cu121
-pip install mujoco==3.2.3
-# Install Isaac Gym Preview 4 from NVIDIA
-pip install -e <isaacgym_path>/isaacgym/python
-pip install -e .
+| Layer | Technology |
+|-------|------------|
+| Mechanical | SolidWorks, STEP / 3MF |
+| Description | URDF, MJCF, STL, ROS 1 catkin |
+| Training | mjlab 1.6.0 (MuJoCo-Warp), RSL-RL PPO, PyTorch, uv |
+| Validation/playback | MuJoCo, Viser, `opendoge-eval` |
+| Export | ONNX |
+| Deployment | C++17, ONNX Runtime, SocketCAN, systemd |
+| Hardware | EL05, DM-IMU-L1, CHIWU 4×CAN, Orange Pi 5 |
+| Front end | MuJoCo WASM, ONNX Runtime Web, Three.js, Vite |
 
-# Train OpenDoge
-export PYTHONPATH=$PWD
-python legged_gym/scripts/train.py --task=opendoge --headless --num_envs=4096
+## From training to the real robot
 
-# Resume from checkpoint
-python legged_gym/scripts/train.py --task=opendoge --resume --load_run <run_name> --checkpoint <N>
-```
+1. **Model it**: `OpenDoge_description` provides the general URDF/STL; the training repository ships its own V1.1 MJCF and STL assets.
+2. **Train it**: `OpenDoge_train` runs PPO on mjlab, replays with `play` / Viser, and exports ONNX with `opendoge-export`.
+3. **Verify the loop**: `OpenDoge_deploy/sim2sim` reproduces the C++ control loop in MuJoCo — the last gate before hardware.
+4. **Deploy it**: `opendoge_deploy` runs ONNX at 100 Hz, holds targets at 200 Hz, and drives 12 EL05 motors over CAN.
+5. **Show it**: the same ONNX file can be loaded into the browser simulator for demos or quick policy comparisons.
 
-**Playback & ONNX export:**
-```bash
-python legged_gym/scripts/play.py --task=opendoge --load_run <run_name>
-# ONNX model saved to onnx/ directory
-```
+**Cross-repository contract**:
 
-**Sim2Sim verification:**
-```bash
-conda activate himloco
-# Keyboard control
-python deploy/deploy_mujoco/deploy_opendoge.py
-# Xbox gamepad control
-python deploy/deploy_mujoco/deploy_opendoge_xbox.py
-# Specify ONNX model
-python deploy/deploy_mujoco/deploy_opendoge.py --onnx onnx/flat_opendoge_9000_omni.onnx
-```
+| Item | Convention |
+|------|------------|
+| Shared observation | 48-D: `base_lin_vel(3) + base_ang_vel(3) + projected_gravity(3) + joint_pos_rel(12) + joint_vel_rel(12) + last_action(12) + command(3)` |
+| Action | 12-D; `target = default_pos + 0.25 × action`, with per-joint sign mapping |
+| Default pose | Firmware convention `(hip 0, thigh 0.8, calf -1.6)`; training mirrors it through joint signs |
+| PD | `Kp=12`; `Kd=0.5` for training/simulation, `0.8` on the current robot to suppress vibration |
+| Rates | Policy 100 Hz → targets 200 Hz → CAN loop at 200 Hz (current hardware setting; higher rates need CAN timing validation) |
+| Policy network | MLP 48→512→256→128→12 (ELU), normalization embedded in ONNX |
+| Linear velocity | No state estimator on the robot: `lin_vel_source=zero / command / imu` |
+| Compatibility | The 48-D runtime is incompatible with legacy 49-D policies |
 
-**PD parameter alignment (train ↔ real):**
+> Observation size grows per task: Rough adds a 165-D height scan on top of the 48-D base (213-D); Skills adds a 3-D jump command, a 4-D skill one-hot, and a 2-D phase (57-D); the Jump task alone uses 51-D.
 
-| Parameter | Value |
-|-----------|-------|
-| kp | 12.0 |
-| kd | 0.5 |
-| action_scale | 0.30 |
-| control_decimation | 2 (100 Hz policy) |
-| simulation_dt | 0.005 (200 Hz physics) |
-| init_base_height | 0.15 m |
+## Quick start
 
-**Key features:**
-- **Curriculum learning:** progressive training from standing to dynamic locomotion
-- **Domain randomization:** friction, motor strength, payload, external pushes, PD randomization
-- **RNN policy:** LSTM-based Actor-Critic for memory-dependent gait patterns
-- **Multi-robot support:** OpenDoge, Unitree A1/Go1/Go2, H1/H1_2, G1, ZSL1
-- **Sim2Sim verification:** MuJoCo-based policy validation with keyboard or gamepad control before real-robot deployment
-- **ONNX export:** PyTorch → ONNX conversion for CPU inference on the real robot
-- **Pre-trained models:** ready-to-deploy ONNX policies included
-- **TensorBoard monitoring:** full scalar logging for all reward components
+### 1. Try it online
 
-## Tech Stack
+Open <https://opendogerobotics.github.io/>, pick a policy, and drive it with WASD / QE or the virtual joystick. The page also includes a terrain editor and drag-to-push disturbances.
 
-| Layer | Technology | Purpose |
-|-------|-----------|---------|
-| **Mechanical Design** | SolidWorks | Part design, assembly STEP export |
-| **Simulation Model** | URDF / Xacro / MJCF | Kinematic & dynamic description |
-| **Physics Simulation** | Isaac Gym + MuJoCo + Gazebo | Isaac Gym for RL training, MuJoCo for Sim2Sim, Gazebo for ROS simulation |
-| **Robot Middleware** | ROS2 Humble (optional) | Communication & control (description package only) |
-| **Hardware Control** | SocketCAN + EL05 protocol | Real-time motor control via CAN bus |
-| **Sensors** | DM-IMU-L1 | 6-axis attitude sensor |
-| **DL Framework** | PyTorch 2.3.1 + CUDA 12.1 | RL model training |
-| **RL Algorithm** | HIMLoco (PPO) | LSTM Actor-Critic architecture |
-| **Model Export** | ONNX Runtime 1.18+ | PyTorch → ONNX conversion & CPU inference |
-| **Monitoring** | TensorBoard | Training metrics visualization |
-| **Deployment** | Standalone C++ binary | Real-time control loop on RK3588 / x86 |
-| **Language** | Python (train/sim), C++ (deploy) | |
+![OpenDoge browser simulator](assets/simulator.png)
 
-## Key Dependencies
+### 2. Training and simulation
 
-- CUDA 12.1, PyTorch 2.3.1 GPU, Isaac Gym Preview 4
-- MuJoCo 3.2.3, ONNX Runtime ≥ 1.18
-- ROS2 Humble + colcon (description & tools only; deployment is ROS-free)
-
-## Quick Start
-
-### Hardware Manufacturing
-1. Use STEP files in `OpenDoge_hardware/mechanical/V1.0/` for 3D printing or CNC machining
-2. Assemble the robot body following the sub-assembly hierarchy
-
-### Simulation Training
 ```bash
 cd OpenDoge_train
-conda env create -f himloco.yml
-conda activate himloco
-pip install -e .
-python legged_gym/scripts/train.py --task=opendoge --headless --num_envs=4096
+uv sync --extra cu128          # use --extra cpu for CPU-only config checks
+uv run list-envs
+
+# Train flat-ground velocity tracking
+uv run train LainLab-OpenDoge-Flat --env.scene.num-envs 4096
+
+# Replay a bundled baseline
+uv run baseline-play opendoge flat --device cuda:0 --num-envs 1
+
+# Export ONNX
+uv run opendoge-export LainLab-OpenDoge-Flat --checkpoint <ckpt> --output policy.onnx
 ```
 
-### Sim2Sim Verification & ONNX Export
-```bash
-cd OpenDoge_train
-conda activate himloco
-# Verify trained policy in MuJoCo
-python deploy/deploy_mujoco/deploy_opendoge.py --onnx onnx/flat_opendoge_9000_omni.onnx
-# Export new ONNX model from checkpoint
-python legged_gym/scripts/play.py --task=opendoge --load_run <run_name>
-```
+Python 3.10–3.13 is required. Training needs an NVIDIA GPU; CPU is only for configuration checks and smoke tests.
 
-### Real Robot Deployment
+### 3. Real-robot deployment
+
 ```bash
-cd OpenDoge_firmware
-# Install ONNX Runtime
+cd OpenDoge_deploy
 ./scripts/setup_onnx.sh
 export ONNXRUNTIME_ROOT=$(realpath build/deps/onnxruntime)
-
-# Build
 colcon build --symlink-install --packages-select opendoge_deploy
 source install/setup.bash
 
-# Dry-run validation
-./scripts/start_robot.sh dry
-
-# Run with ONNX policy
-POLICY_PATH=policy/gen52_model4800.onnx ./scripts/start_robot.sh policy
+bash scripts/install_services.sh       # install CAN / IMU / gamepad systemd services
+./scripts/start_robot.sh verify        # check can0-3, IMU, gamepad
+./scripts/start_robot.sh dry           # hardware-free dry run
+./scripts/start_robot.sh damping       # real-robot damping / safe hold
+POLICY_PATH=policy/opendoge_flat.onnx ./scripts/start_robot.sh policy
 ```
 
-## Development Roadmap
+> ⚠️ **This is real hardware, not a simulation.** On the first power-up, follow `dry → damping → low-gain → policy`, with the robot suspended or lifted off the ground; verify the E-stop, joint limits, torque limits, and CAN watchdog before any ground test. Before running on hardware, check every joint's `direction`, `offset`, `lower`, and `upper` in `deploy/configs/opendoge_deploy.conf`.
 
-- [x] **Hardware:** 405-part mechanical design, 12-DOF quadruped, 3D-printable
-- [x] **URDF Model:** Full kinematic/dynamic model with STL meshes, RViz & Gazebo support
-- [x] **Firmware:** Standalone C++ deployment with ONNX inference, SocketCAN, safety damping
-- [x] **Training Pipeline:** Isaac Gym PPO training with curriculum learning & domain randomization
-- [x] **Sim2Sim:** MuJoCo policy verification with keyboard/gamepad control (integrated into train)
-- [ ] **OpenDoge-specific training config:** Dedicated task tuned for the actual hardware
-- [ ] **Real-machine walking:** First stable locomotion on physical robot
-- [ ] **Gait library:** Multiple gaits (trot, walk, bound, pace) with switching
-- [ ] **Terrain adaptation:** Stairs, slopes, uneven ground
-- [ ] **Vision integration:** Depth camera + elevation-map-based locomotion
-- [ ] **Community release v1.0:** Full BOM, build guide, pre-trained models
+### 4. Manufacturing and description
+
+The V1.1 SolidWorks assembly, parts, and 3MF live in `OpenDoge_hardware/mechanical/V1.1/`. The description package provides URDF, STL, and RViz/Gazebo launch files; the model can also be imported into MuJoCo, Isaac Gym, and other simulators.
+
+## Module details
+
+### OpenDoge_hardware
+
+Single source of truth for the mechanical structure and purchased components. V1.1 (2026-09) is current; V1.0 is superseded and kept in git history.
+
+- 409 `.SLDPRT` parts and the `OpenDog.SLDASM` assembly
+- `base.STEP`, `base.3mf`, plus CHIWU PCB, Orange Pi 5, and IMU STEP/model files
+- `datasheets/`: EL05 manual, DM-IMU-L1 manual/firmware/examples, CHIWU schematic, Orange Pi 5 material
+- 12-DoF layout; parts can be 3D printed or CNC machined; TPU/rubber feet recommended
+
+### OpenDoge_description
+
+ROS 1 (catkin) description package under `URDF/`:
+
+- `Opendoge.urdf` + 17 STL meshes + a joint/link mapping CSV
+- `display.launch` (RViz) and `gazebo.launch`
+- `xml/Opendoge.xml` and `scene.xml` (MuJoCo MJCF)
+- 12 actuated joints named `FL/FR/RL/RR_{hip,thigh,calf}_joint`; feet are fixed links
+
+The training side maintains the V1.1 MJCF; the deployment repository carries its own URDF copy for hardware-parameter checks. The description package itself is BSD-licensed.
+
+### OpenDoge_train
+
+The training, validation, and export repository; default branch `mjlab`:
+
+- Built on **mjlab 1.6.0** (MuJoCo-Warp) + RSL-RL PPO, with no Isaac Gym dependency
+- The framework version is pinned; the repo only owns OpenDoge assets, task differences, validation contracts, and deployment adapters
+- The `isaacgym` branch keeps the original Isaac Gym + HIMLoco stack for reproducing historical results and comparison
+
+| Task ID | Capability | Actor observation |
+|---------|------------|-------------------|
+| `LainLab-OpenDoge-Flat` | Flat-ground velocity tracking | 48 |
+| `LainLab-OpenDoge-Rough` | Rough-terrain velocity tracking | 213 |
+| `LainLab-OpenDoge-Getup` | Flat-ground fall recovery | 48 |
+| `LainLab-OpenDoge-Handstand` | Front-leg handstand | 48 |
+| `LainLab-OpenDoge-Jump` | In-place jump | 51 |
+| `LainLab-OpenDoge-Skills-Flat` | walk / handstand / getup / jump in one policy | 57 |
+
+> The `LainLab-` prefix is historical. It is kept for compatibility with published baselines and checkpoints.
+
+Bundled baselines live in `src/baseline/opendoge/{flat,rough,getup,skills}/`, each with `baseline.json`, `model.pt`, and `policy.onnx`. The repository also ships a standalone workbench (`src-workbench`: model viewer, policy selection, training, ONNX export, Viser playback) and an offline toolchain (calibration, collection, BC, DAgger, export). The `mjlab` branch does not include real-robot deployment code; exported ONNX goes to `OpenDoge_deploy`.
+
+### OpenDoge_deploy
+
+A ROS-free C++ real-robot runtime. The ROS / ros2_control path has been removed so that controller managers, topic queues, and executors do not add coupling to the hardware path.
+
+```text
+opendoge_deploy (single process)
+  → ONNX CPU inference @ 100 Hz
+  → target position hold @ 200 Hz
+  → EL05 q/dq/tau/kp/kd frames @ control rate (currently 200 Hz)
+  → SocketCAN can0 / can1 / can2 / can3
+  → CHIWU 4×CAN adapter
+  → 12× EL05 (one leg per CAN bus)
+```
+
+Each CAN bus carries one leg, and the 12-D ONNX output maps 1:1 to motor IDs:
+
+| CAN | Leg | Motor IDs (hip / thigh / calf) |
+|-----|-----|-------------------------------|
+| can0 | Front-left FL | 1 / 2 / 3 |
+| can1 | Front-right FR | 4 / 5 / 6 |
+| can2 | Rear-left RL | 7 / 8 / 9 |
+| can3 | Rear-right RR | 10 / 11 / 12 |
+
+- **Inputs**: `command.state` from the gamepad and `imu.state` from the IMU, maintained by systemd daemons; files can also be injected for dry runs
+- **Safety**: automatic damping on motor fault, over-temperature, feedback timeout, CAN error, or E-stop; position ramps, startup deviation checks, and a CAN watchdog
+- **Policy**: defaults to `policy/opendoge_flat.onnx` (48-D); the legacy 49-D `opendoge_r5.onnx` is no longer compatible
+- **Validation**: `sim2sim/deploy_mujoco.py` reproduces the C++ control loop; `test/` contains regression and hardware-timing tests
+- **Tooling**: optional web console in `web_tools/`; `start_robot.sh` supports `dry`, `damping`, `policy`, `low-gain`, `calibrate`, and `verify`
+
+### OpenDogeRobotics.github.io
+
+An in-browser policy simulator, fully static, deployable to GitHub Pages:
+
+- MuJoCo (WebAssembly) runs physics, ONNX Runtime Web evaluates policies, Three.js renders
+- Includes flat velocity, rough terrain, get-up, and multi-skill (walk / handstand / getup) policies
+- Joystick/keyboard commands, terrain editor, external push disturbances, and live monitoring
+- Observation and action pipelines mirror the mjlab training configuration; a Python reference implementation ships with the repo
+
+It is a demo and quick-comparison tool, not a training acceptance criterion; formal evaluation stays in the `OpenDoge_train` MuJoCo/Viser workflow.
+
+## Status
+
+As of **November 2026**:
+
+| Module | Status |
+|--------|--------|
+| Mechanical V1.1 | ✅ 409 parts, assembly, STEP/3MF, component data |
+| Robot description | ✅ URDF/STL/MJCF/ROS 1 package |
+| Training mainline | ✅ mjlab 1.6, six tasks, four baselines, workbench |
+| Sim2Sim | ✅ C++ control loop reproduced |
+| Deployment runtime | ✅ 48-D contract, safety state machine, systemd, web console |
+| Hardware bring-up | ✅ CAN / 12 motors / IMU / gamepad; zero and direction calibration |
+| Real-robot walking | 🟡 PD standing works; RL walking still being tuned |
+| Browser simulator | ✅ Live |
+| BOM / assembly docs | ⬜ In progress |
+
+Hardware bring-up is complete for CAN, all 12 EL05 motors, the DM-IMU-L1, and the gamepad, including zero and direction calibration; PD standing holds. RL walking is still being tuned for high-frequency oscillation, CAN feedback timing, and IMU noise. The symptoms, root causes, and fixes are recorded in the deployment repository's hardware logs.
+
+## Roadmap
+
+- [x] V1.1 mechanical structure and component data
+- [x] 12-DoF URDF/STL/MJCF with RViz/Gazebo support
+- [x] mjlab mainline: velocity, get-up, handstand, jump, multi-skill
+- [x] Four directly playable OpenDoge baselines
+- [x] MuJoCo Sim2Sim deployment-loop validation
+- [x] ROS-free C++ runtime and safety state machine
+- [x] 48-D training/deployment contract migration
+- [x] Browser MuJoCo + ONNX simulator
+- [ ] Stable real-robot walking and velocity tracking
+- [ ] Real-robot get-up / handstand / jump
+- [ ] Gait library (trot / walk / bound / pace) with switching
+- [ ] Stairs, slopes, and uneven terrain
+- [ ] Vision/state estimation and autonomous navigation
+- [ ] Complete BOM, assembly guide, and v1.0 release
+
+## Safety
+
+Twelve EL05 motors can deliver 6–9 N·m at the joint, enough to break a 3D-printed structure. Treat the following as mandatory:
+
+1. Run `dry`, then `damping`, then `low-gain` while suspended or lifted, and only then `policy`.
+2. Before power-up, confirm the E-stop works, joint and torque limits are configured, and the CAN watchdog is enabled.
+3. After changing `direction`, `offset`, or the reduction ratio, test one motor, then one leg, then the whole robot.
+4. Never put an unvalidated policy on the ground; standing in simulation does not mean standing on hardware.
+
+## Documentation
+
+| Document | Contents |
+|----------|----------|
+| [Hardware README](https://github.com/OpenDogeRobotics/OpenDoge_hardware/blob/main/README.md) | CAD, component data, manufacturing notes |
+| [Description README](https://github.com/OpenDogeRobotics/OpenDoge_description/blob/main/README.md) | URDF structure, joint naming, RViz/Gazebo usage |
+| [Training README](https://github.com/OpenDogeRobotics/OpenDoge_train/blob/mjlab/README.md) | mjlab install, tasks, baselines, workbench, multi-skill |
+| [Deployment README](https://github.com/OpenDogeRobotics/OpenDoge_deploy/blob/main/README.md) | Build, run, configuration, safety |
+| [Bring-up and debugging guide](https://github.com/OpenDogeRobotics/OpenDoge_deploy/blob/main/docs/调试与上机操作手册.md) | Bring-up sequence, calibration, troubleshooting |
+| [Hardware issue and change log](https://github.com/OpenDogeRobotics/OpenDoge_deploy/blob/main/docs/上机问题与代码修改记录.md) | Real failures, root causes, itemized fixes |
+| [48-D contract migration](https://github.com/OpenDogeRobotics/OpenDoge_deploy/blob/main/docs/lainlab_deploy_migration.md) | 49→48-D, sign mapping, gains, action scale |
+| [Multi-skill design](https://github.com/OpenDogeRobotics/OpenDoge_train/blob/mjlab/docs/opendoge_multiskill.md) | Observation layout, training, acceptance |
+| [Workbench docs](https://github.com/OpenDogeRobotics/OpenDoge_train/blob/mjlab/docs/workbench.md) | Module boundaries and front-end development |
+| [Simulator README](https://github.com/OpenDogeRobotics/OpenDogeRobotics.github.io/blob/main/README.md) | Policy integration and reference implementation |
 
 ## Acknowledgments
 
-This project benefits from the inspiration and support of the following open-source work:
-- [HIMLoco](https://github.com/InternRobotics/HIMLoco) — Simulation training framework foundation
-- [galileo-isaacgym](https://github.com/Hahalim2022y/galileo_isaacgym) — Training framework reference
-- [quadruped_rl](https://github.com/Benxiaogu/quadruped_rl) — Quadruped RL reference implementation
-- The ROS2, Isaac Gym, and MuJoCo open-source communities
+OpenDoge builds on a large body of open-source work:
+
+- [mjlab](https://github.com/mujocolab/mjlab) — MuJoCo-Warp training framework
+- [RSL-RL](https://github.com/leggedrobotics/rsl_rl) — PPO implementation foundation
+- [HIMLoco](https://github.com/InternRobotics/HIMLoco) — training stack behind the `isaacgym` branch
+- [unitree_rl_mjlab](https://github.com/unitreerobotics/unitree_rl_mjlab) — project organization and task split reference
+- [MuJoCo](https://github.com/google-deepmind/mujoco), [ONNX Runtime](https://github.com/microsoft/onnxruntime), [Three.js](https://threejs.org/), and the ROS / Gazebo communities
+
+Thanks also to every open-source project that makes quadrupeds cheaper and more open.
 
 ## License
 
-Each submodule follows its own license terms. See the `LICENSE` file in each subdirectory for details.
+Each sub-repository is licensed independently: `OpenDoge_train`, `OpenDoge_deploy`, and `OpenDogeRobotics.github.io` use Apache-2.0; `OpenDoge_description` uses BSD. For hardware CAD, read the corresponding repository's terms first. When reusing project content, follow the license of the source repository.
